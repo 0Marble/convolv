@@ -3,9 +3,19 @@
 		<script src="src/index.js"></script>
 </head>
 <body onload="init()">
-		<button onclick="do_increment()"> Click Me! </button>
-		<div style="display: flex">
-				<p>Count:</p> <p id="counter">0</p>
-		</div>
+	<button id="clear_button">Clear</button>
+	<button id="eval_button">Eval</button>
+	<canvas 
+		id="drawing_area", 
+		width="28", height="28", 
+		style="border:1px solid #000000; width:280; height:280;image-rendering: pixelated;", 
+	>
+	</canvas>
+	<canvas 
+		id="output_area", 
+		width="28", height="28", 
+		style="border:1px solid #000000; width:280; height:280;image-rendering: pixelated;", 
+	>
+	</canvas>
 </body>
 

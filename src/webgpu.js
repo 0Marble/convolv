@@ -12,9 +12,8 @@ async function init_webgpu() {
 	}
 	const device = await adapter.requestDevice();
 	webgpu_net = new Network(device, 28, 28, 1);
-	webgpu_net.conv(3, 3, 1, new Float32Array([0, 0, 0, 0, 1, 0, 0, 0, 0]), "id");
-	webgpu_net.conv(3, 3, 1, new Float32Array([0, 0, 0, 0, 1, 0, 0, 0, 0]), "id2");
-	// webgpu_net.conv(3, 3, 1, new Float32Array([0, 1 / 4, 0, 1 / 4, 0, 1 / 4, 0, 1 / 4, 0]), "avg");
+	webgpu_net.conv(3, 3, 1, new Float32Array([0, 1 / 5, 0, 1 / 5, 1 / 5, 1 / 5, 0, 1 / 5, 0]), "avg");
+	webgpu_net.conv(3, 3, 1, new Float32Array([0, 1 / 5, 0, 1 / 5, 1 / 5, 1 / 5, 0, 1 / 5, 0]), "avg");
 	webgpu_net.finish();
 }
 
@@ -85,26 +84,24 @@ class Network {
 
 	finish() {
 		let max_size = 0;
-		let max_debug = 0;
 		for (const x of this.stages) {
 			max_size = Math.max(max_size, x.byte_size);
-			max_debug = Math.max(max_debug, x.size.w * x.size.h * x.size.ch);
 		}
 
 		this.debugxyz = this.device.createBuffer({
 			label: "debugxyz",
-			size: max_debug * 12,
+			size: max_size * 3,
 			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
 		});
 		this.debugxyz_staging = this.device.createBuffer({
 			label: "debugxyz_staging",
-			size: max_debug * 12,
+			size: max_size * 3,
 			usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
 		})
 
 		this.work_bufs[0] = this.device.createBuffer({
 			label: "work_0",
-			size: max_size,
+			size: max_size * 3,
 			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
 		});
 		this.work_bufs[1] = this.device.createBuffer({
@@ -146,12 +143,14 @@ class Network {
 		new Float32Array(this.staging_in.getMappedRange()).set(input_data);
 		this.staging_in.unmap();
 
-		const cmd = this.device.createCommandEncoder();
-		const pass = cmd.beginComputePass();
-		pass.setPipeline(this.eval_pipeline);
-		cmd.copyBufferToBuffer(this.staging_in, this.work_bufs[0], this.stages[0].byte_size);
 
+		const res = [];
 		for (let i = 1; i < this.stages.length; i++) {
+			const cmd = this.device.createCommandEncoder();
+			const pass = cmd.beginComputePass();
+			pass.setPipeline(this.eval_pipeline);
+			cmd.copyBufferToBuffer(this.staging_in, this.work_bufs[0], this.stages[0].byte_size);
+
 			const stage = this.stages[i];
 			const prev_stage = this.stages[i - 1];
 			const cfg_data = new Uint32Array([
@@ -167,40 +166,26 @@ class Network {
 
 			pass.setBindGroup(0, stage.bind_group);
 			pass.dispatchWorkgroups(Math.ceil(stage.size.w * stage.size.h * stage.size.ch / 64));
+			pass.end();
+
+			cmd.copyBufferToBuffer(this.work_bufs[i % 2], this.staging_out, stage.byte_size);
+			// cmd.copyBufferToBuffer(this.debugxyz, this.debugxyz_staging, stage.byte_size * 3);
+			this.device.queue.submit([cmd.finish()]);
+
+			// await this.debugxyz_staging.mapAsync(GPUMapMode.READ);
+			// const debug = new Uint32Array(this.debugxyz_staging.getMappedRange().slice(0));
+			// console.log(debug);
+			// this.debugxyz_staging.unmap();
+
+			await this.staging_out.mapAsync(GPUMapMode.READ, 0, stage.byte_size);
+			const frame = new Float32Array(this.staging_out.getMappedRange(0, stage.byte_size).slice(0));
+			res.push({ frame, w: stage.size.w, h: stage.size.h, ch: stage.size.ch });
+			this.staging_out.unmap();
 
 			console.log(`Stage ${i}: ${prev_stage.size.w}x${prev_stage.size.h}x${prev_stage.size.ch}@${(i - 1) % 2} -> ${stage.size.w}x${stage.size.h}x${stage.size.ch}@${i % 2}`);
 		}
 
-		const last_stage = this.stages[this.stages.length - 1];
-		console.log(`Result: ${last_stage.size.w}x${last_stage.size.h}x${last_stage.size.ch}@${(this.stages.length - 1) % 2}`);
-		pass.end();
-		cmd.copyBufferToBuffer(
-			this.work_bufs[(this.stages.length - 1) % 2],
-			this.staging_out,
-			last_stage.byte_size,
-		);
-
-		const debug_size = last_stage.size.w * last_stage.size.h * last_stage.size.ch * 12;
-		cmd.copyBufferToBuffer(this.debugxyz, this.debugxyz_staging, debug_size);
-
-		this.device.queue.submit([cmd.finish()]);
-
-		await this.staging_out.mapAsync(GPUMapMode.READ, 0, last_stage.byte_size);
-		const res = new Float32Array(this.staging_out.getMappedRange(0, last_stage.byte_size).slice(0));
-
-		await this.debugxyz_staging.mapAsync(GPUMapMode.READ);
-		const debug = new Uint32Array(this.debugxyz_staging.getMappedRange().slice(0));
-		console.log(debug);
-		// for (let i = 0; i < debug.length; i += 3) {
-		// 	if (debug[i + 0] == 9 && debug[i + 1] == 9) {
-		// 		console.log(i, "(", debug[i + 0], debug[i + 1], debug[i + 2], ")");
-		// 	}
-		// }
-
-		this.debugxyz_staging.unmap();
-		this.staging_out.unmap();
-
-		return { data: res, w: last_stage.size.w, h: last_stage.size.h };
+		return res;
 	}
 
 	static conv_shader = `
@@ -223,9 +208,6 @@ struct Config {
 
 @group(0) @binding(3)
 var<uniform> cfg: Config;
-
-@group(0) @binding(4)
-var<storage, read_write> debugxyz: array<u32>;
 
 fn to_coordinates(id: u32) -> vec3u {
 	var out_width = cfg.input_width - (cfg.filter_width / 2) * 2;
@@ -262,8 +244,12 @@ fn apply(out_x: u32, out_y: u32, out_ch: u32) {
 	output[out_y * out_width * cfg.out_channels + out_x * cfg.out_channels + out_ch] = sum;
 }
 
-override wrk_size = 64;
-@compute @workgroup_size(wrk_size)
+override DEBUG: bool = false;
+@group(0) @binding(4)
+var<storage, read_write> debugxyz: array<u32>;
+
+override WRK_SIZE = 64;
+@compute @workgroup_size(WRK_SIZE)
 fn eval_main(@builtin(global_invocation_id) id: vec3u) {
 	var coords = to_coordinates(id.x);
 
@@ -274,13 +260,10 @@ fn eval_main(@builtin(global_invocation_id) id: vec3u) {
 	}
 
 	apply(coords.x, coords.y, coords.z);
-	debugxyz[id.x * 3 + 0] = coords.x;
-	debugxyz[id.x * 3 + 1] = coords.y;
-	debugxyz[id.x * 3 + 2] = id.x;
-
-	var idx = coords.y * out_width * cfg.out_channels + coords.x * cfg.out_channels + coords.z;
-	if (coords.x == 9 && coords.y == 9) {
-		output[idx] = 0.5;
+	if (DEBUG) {
+		debugxyz[id.x * 3 + 0] = coords.x;
+		debugxyz[id.x * 3 + 1] = coords.y;
+		debugxyz[id.x * 3 + 2] = id.x;
 	}
 }
 `

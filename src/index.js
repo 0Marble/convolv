@@ -51,18 +51,41 @@ function init_compute() {
 			input[i] = r / 255.0;
 		}
 
-		const output = await webgpu_net.eval(input);
-		const output_ctx = output_canvas.getContext("2d");
-		const res = output_ctx.createImageData(output.w, output.h);
+		const frames_div = document.getElementById("frames");
+		const children = []
+		for (const child of frames_div.children) children.push(child);
+		for (const child of children) child.remove();
 
-		for (let i = 0; i < output.w * output.h; i++) {
-			const r = output.data[i] * 255;
-			res.data[i * 4] = r;
-			res.data[i * 4 + 1] = r;
-			res.data[i * 4 + 2] = r;
-			res.data[i * 4 + 3] = 255;
+		const output = await webgpu_net.eval(input);
+		for (let i = 0; i < output.length; i++) {
+			const frame = output[i];
+			const frame_div = document.createElement("div");
+			frames_div.appendChild(frame_div);
+			const stage_desc = document.createElement("p");
+			stage_desc.textContent = `Stage ${i + 1}: ${frame.w}x${frame.h}x${frame.ch}`;
+			frame_div.appendChild(stage_desc);
+			for (let j = 0; j < frame.ch; j++) {
+				const canvas = document.createElement("canvas");
+				canvas.width = frame.w;
+				canvas.height = frame.h;
+				canvas.style = `border:1px solid #000000; width:${frame.w * 10}; height:${frame.h * 10};image-rendering: pixelated;`;
+				frame_div.appendChild(canvas);
+
+				const ctx = canvas.getContext("2d");
+				const img = ctx.createImageData(frame.w, frame.h);
+				for (let y = 0; y < frame.h; y++) {
+					for (let x = 0; x < frame.w; x++) {
+						const idx = y * frame.w * frame.ch + x * frame.ch + j;
+						const color = frame.frame[idx] * 255;
+						img.data[4 * (y * frame.w + x) + 0] = color;
+						img.data[4 * (y * frame.w + x) + 1] = color;
+						img.data[4 * (y * frame.w + x) + 2] = color;
+						img.data[4 * (y * frame.w + x) + 3] = 255;
+					}
+				}
+				ctx.putImageData(img, 0, 0);
+			}
 		}
-		output_ctx.putImageData(res, 0, 0);
 	});
 }
 

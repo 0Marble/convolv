@@ -1,95 +1,156 @@
+class Edge {
+	static counter = 0;
+	constructor(input, output) {
+		Edge.counter += 1;
+		this.index = Edge.counter;
+		this.input = input;
+		this.output = output;
+		this.render();
+	}
 
-function init_drawing() {
-	const canvas = document.getElementById("drawing_area");
-	let mouse_state = {
-		do_drawing: false,
-	};
-	canvas.addEventListener("contextmenu", e => e.preventDefault());
-	canvas.addEventListener("mousedown", () => {
-		mouse_state.do_drawing = true;
-	});
-	canvas.addEventListener("mouseup", () => {
-		mouse_state.do_drawing = false;
-	});
+	render() {
+		console.log(`Edge.render(${this.index})`);
+		const edges = document.getElementById("edges_svg");
+		const container = edges.getBoundingClientRect();
+		const src = this.input.button.getBoundingClientRect();
+		const dst = this.output.button.getBoundingClientRect();
 
-	const ctx = canvas.getContext("2d");
-	ctx.fillStyle = "black";
-	ctx.fillRect(0, 0, 28, 28);
-	// ctx.fillStyle = "white";
-	// ctx.fillRect(5, 5, 5, 5);
-	canvas.addEventListener("mousemove", (e) => {
-		if (mouse_state.do_drawing) {
-			let radius = 1;
-			if (e.buttons == 1) {
-				ctx.fillStyle = "white";
-			} else {
-				ctx.fillStyle = "black";
-				radius = 3;
-			}
-			ctx.fillRect(e.offsetX / 10 - radius / 2, e.offsetY / 10 - radius / 2, radius, radius);
-		}
-	});
+		const x1 = src.left + src.width / 2 - container.left;
+		const y1 = src.top + src.height / 2 - container.top;
+		const x2 = dst.left + dst.width / 2 - container.left;
+		const y2 = dst.top + dst.height / 2 - container.top;
 
-	const clear_button = document.getElementById("clear_button");
-	clear_button.addEventListener("click", () => {
-		ctx.fillStyle = "black";
-		ctx.fillRect(0, 0, 28, 28);
-	});
+		this.edge = document.createElementNS("http://www.w3.org/2000/svg", "line");
+		this.edge.id = `edge_${this.index}`
+		this.edge.setAttribute("x1", x1);
+		this.edge.setAttribute("y1", y1);
+		this.edge.setAttribute("x2", x2);
+		this.edge.setAttribute("y2", y2);
+		this.edge.setAttribute("stroke", "black");
+		this.edge.setAttribute("stroke-width", "2");
+		edges.appendChild(this.edge);
+	}
+
+	redraw() {
+		this.edge.remove();
+		this.render();
+	}
 }
 
-function init_compute() {
-	init_webgpu().then(() => { });
-	const input_canvas = document.getElementById("drawing_area");
-	const output_canvas = document.getElementById("output_area");
-	const eval_button = document.getElementById("eval_button");
-	eval_button.addEventListener("click", async () => {
-		const input_ctx = input_canvas.getContext("2d");
-		const img = input_ctx.getImageData(0, 0, 28, 28);
-		const input = new Float32Array(28 * 28);
-		for (let i = 0; i < 28 * 28; i++) {
-			const r = img.data[i * 4];
-			input[i] = r / 255.0;
-		}
+class Node {
+	static counter = 0;
+	static all_nodes = new Set();
+	static current_selected_port = null;
 
-		const frames_div = document.getElementById("frames");
-		const children = []
-		for (const child of frames_div.children) children.push(child);
-		for (const child of children) child.remove();
+	constructor() {
+		Node.counter += 1;
+		this.index = Node.counter;
+		this.kind = "empty";
+		this.is_grayscale = false;
+		this.data = null;
+		this.ins = [new Set(), new Set(), new Set()];
+		this.outs = [new Set(), new Set(), new Set()];
 
-		const output = await webgpu_net.eval(input);
-		for (let i = 0; i < output.length; i++) {
-			const frame = output[i];
-			const frame_div = document.createElement("div");
-			frames_div.appendChild(frame_div);
-			const stage_desc = document.createElement("p");
-			stage_desc.textContent = `Stage ${i + 1}: ${frame.w}x${frame.h}x${frame.ch}`;
-			frame_div.appendChild(stage_desc);
-			for (let j = 0; j < frame.ch; j++) {
-				const canvas = document.createElement("canvas");
-				canvas.width = frame.w;
-				canvas.height = frame.h;
-				canvas.style = `border:1px solid #000000; width:${frame.w * 10}; height:${frame.h * 10};image-rendering: pixelated;`;
-				frame_div.appendChild(canvas);
+		this.x = 0;
+		this.y = 0;
 
-				const ctx = canvas.getContext("2d");
-				const img = ctx.createImageData(frame.w, frame.h);
-				for (let y = 0; y < frame.h; y++) {
-					for (let x = 0; x < frame.w; x++) {
-						const idx = y * frame.w * frame.ch + x * frame.ch + j;
-						const color = frame.frame[idx] * 255;
-						img.data[4 * (y * frame.w + x) + 0] = color;
-						img.data[4 * (y * frame.w + x) + 1] = color;
-						img.data[4 * (y * frame.w + x) + 2] = color;
-						img.data[4 * (y * frame.w + x) + 3] = 255;
+		Node.all_nodes.add(this);
+
+		this.div = document.createElement("div");
+		this.div.className = "graph_node";
+		this.div.style = `top: ${this.y}; left: ${this.x};`;
+		this.holder = document.createElement("div");
+		this.div.addEventListener("dragstart", (event) => {
+			event.dataTransfer.effectAllowed = "move";
+		});
+		this.div.draggable = true;
+		this.div.addEventListener("dragend", (event) => {
+			this.move_to(event.x, event.y);
+		});
+		this.div.appendChild(this.init_port_group("in"));
+		this.contents = document.createElement("p");
+		this.contents.textContent = `Node ${this.index}`;
+		this.div.appendChild(this.contents);
+		this.div.appendChild(this.init_port_group("out"));
+
+		const graph_div = document.getElementById("graph_div");
+		graph_div.appendChild(this.div);
+		this.render();
+	}
+
+	init_port_group(kind) {
+		const ports_div = document.createElement("div");
+		const dims = ["R", "G", "B"];
+		for (let i = 0; i < dims.length; i++) {
+			const dim = dims[i];
+			const button = document.createElement("button");
+			const id = `${kind}_${this.index}_${i}`;
+			const info = { button, node: this, channel: i, kind };
+			button.id = id;
+			button.addEventListener("click", () => {
+				if (Node.current_selected_port === null) {
+					Node.current_selected_port = info;
+				} else if (Node.current_selected_port.kind !== info.kind) {
+					if (info.kind == "in") {
+						Node.add_output(Node.current_selected_port, info);
+					} else {
+						Node.add_output(info, Node.current_selected_port);
 					}
+					Node.current_selected_port = null;
+				} else {
+					// not connected
 				}
-				ctx.putImageData(img, 0, 0);
+			});
+			button.textContent = dim;
+			ports_div.appendChild(button);
+		}
+		return ports_div;
+	}
+
+	make_image_node(rgb_data) {
+		this.kind = "image";
+		this.data = rgb_data;
+	}
+
+	static add_output(input, output) {
+		console.log(`Connecting ${input.node.index}@${input.channel} -> ${output.node.index}@${output.channel}`);
+		const edge = new Edge(input, output);
+		input.node.outs[input.channel].add(edge);
+		if (output.node.kind === "image") {
+			throw new Error("attempted to add an input to an 'image' kind node");
+		}
+		output.node.ins[output.channel].add(edge);
+		if (output.node.kind === "empty") {
+			output.node.kind = "kernel";
+		}
+	}
+
+	render() {
+		this.div.style = `top: ${this.y}; left: ${this.x};`;
+	}
+
+	move_to(x, y) {
+		this.x = x;
+		this.y = y;
+		this.render();
+		for (const port of this.ins) {
+			for (const edge of port) {
+				edge.redraw();
 			}
 		}
-	});
+		for (const port of this.outs) {
+			for (const edge of port) {
+				edge.redraw();
+			}
+		}
+	}
 }
 
 function init() {
-	init_drawing();
-	init_compute();
+	const new_node_button = document.getElementById("new_node_button");
+	new_node_button.addEventListener("click", () => { new Node(); });
+	const a = new Node();
+	a.move_to(100, 100);
+	const b = new Node();
+	b.move_to(100, 300);
 }

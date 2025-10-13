@@ -12,8 +12,9 @@ async function init_webgpu() {
 	}
 	const device = await adapter.requestDevice();
 	webgpu_net = new Network(device, 28, 28, 1);
-	webgpu_net.conv(3, 3, 1, new Float32Array([0, 1 / 5, 0, 1 / 5, 1 / 5, 1 / 5, 0, 1 / 5, 0]), "avg");
-	webgpu_net.conv(3, 3, 1, new Float32Array([0, 1 / 5, 0, 1 / 5, 1 / 5, 1 / 5, 0, 1 / 5, 0]), "avg");
+	webgpu_net.conv(3, 3, 2, new Float32Array([-1, -1, -1, 2, -1, -1, 2, -1, 2, 2, 2, -1, -1, -1, -1, 2, -1, -1]), "edges");
+	webgpu_net.conv(1, 1, 1, new Float32Array([1, 1]), "add");
+
 	webgpu_net.finish();
 }
 
@@ -22,13 +23,6 @@ class Network {
 		this.device = device;
 		this.shader = device.createShaderModule({
 			code: Network.conv_shader,
-		});
-		this.eval_pipeline = device.createComputePipeline({
-			layout: "auto",
-			compute: {
-				module: this.shader,
-				entryPoint: "eval_main",
-			},
 		});
 		this.work_bufs = [null, null];
 		this.staging_in = null;
@@ -45,6 +39,15 @@ class Network {
 		});
 		this.debugxyz = null;
 		this.debugxyz_staging = null;
+		this.bind_group_layout = this.device.createBindGroupLayout({
+			entries: [
+				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+				{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+				{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+				{ binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+			],
+		});
 	}
 
 	// data is an Float32Array packed in order [y, x, ch]
@@ -123,7 +126,7 @@ class Network {
 		for (let i = 1; i < this.stages.length; i++) {
 			const this_stage = this.stages[i];
 			this_stage.bind_group = this.device.createBindGroup({
-				layout: this.eval_pipeline.getBindGroupLayout(0),
+				layout: this.bind_group_layout,
 				entries: [
 					{ binding: 0, resource: { buffer: this.work_bufs[(i - 1) % 2] } },
 					{ binding: 1, resource: { buffer: this_stage.filter } },
@@ -135,7 +138,19 @@ class Network {
 		}
 	}
 
-	async eval(input_data) {
+	async eval(input_data, do_debug = false) {
+		const eval_pipeline = this.device.createComputePipeline({
+			layout: this.device.createPipelineLayout({
+				bindGroupLayouts: [this.bind_group_layout],
+			}),
+			compute: {
+				module: this.shader,
+				entryPoint: "eval_main",
+				constants: {
+					DEBUG: do_debug,
+				},
+			},
+		});
 		if (input_data.byteLength != this.stages[0].byte_size) {
 			throw new Error("input buf size mismatch");
 		}
@@ -146,13 +161,10 @@ class Network {
 
 		const res = [];
 		for (let i = 1; i < this.stages.length; i++) {
-			const cmd = this.device.createCommandEncoder();
-			const pass = cmd.beginComputePass();
-			pass.setPipeline(this.eval_pipeline);
-			cmd.copyBufferToBuffer(this.staging_in, this.work_bufs[0], this.stages[0].byte_size);
-
 			const stage = this.stages[i];
 			const prev_stage = this.stages[i - 1];
+			console.log(`Stage ${i}: ${prev_stage.size.w}x${prev_stage.size.h}x${prev_stage.size.ch}@${(i - 1) % 2} -> ${stage.size.w}x${stage.size.h}x${stage.size.ch}@${i % 2}`);
+
 			const cfg_data = new Uint32Array([
 				prev_stage.size.w,
 				prev_stage.size.h,
@@ -164,25 +176,32 @@ class Network {
 			]);
 			this.device.queue.writeBuffer(this.cfg_buf, 0, cfg_data);
 
+			const cmd = this.device.createCommandEncoder();
+			const pass = cmd.beginComputePass();
+			pass.setPipeline(eval_pipeline);
+			cmd.copyBufferToBuffer(this.staging_in, this.work_bufs[0], this.stages[0].byte_size);
 			pass.setBindGroup(0, stage.bind_group);
 			pass.dispatchWorkgroups(Math.ceil(stage.size.w * stage.size.h * stage.size.ch / 64));
 			pass.end();
 
 			cmd.copyBufferToBuffer(this.work_bufs[i % 2], this.staging_out, stage.byte_size);
-			// cmd.copyBufferToBuffer(this.debugxyz, this.debugxyz_staging, stage.byte_size * 3);
+			if (do_debug) {
+				cmd.copyBufferToBuffer(this.debugxyz, this.debugxyz_staging, stage.byte_size * 3);
+			}
 			this.device.queue.submit([cmd.finish()]);
 
-			// await this.debugxyz_staging.mapAsync(GPUMapMode.READ);
-			// const debug = new Uint32Array(this.debugxyz_staging.getMappedRange().slice(0));
-			// console.log(debug);
-			// this.debugxyz_staging.unmap();
+			if (do_debug) {
+				await this.debugxyz_staging.mapAsync(GPUMapMode.READ);
+				const debug = new Uint32Array(this.debugxyz_staging.getMappedRange().slice(0));
+				console.log(debug);
+				this.debugxyz_staging.unmap();
+			}
 
 			await this.staging_out.mapAsync(GPUMapMode.READ, 0, stage.byte_size);
 			const frame = new Float32Array(this.staging_out.getMappedRange(0, stage.byte_size).slice(0));
 			res.push({ frame, w: stage.size.w, h: stage.size.h, ch: stage.size.ch });
 			this.staging_out.unmap();
 
-			console.log(`Stage ${i}: ${prev_stage.size.w}x${prev_stage.size.h}x${prev_stage.size.ch}@${(i - 1) % 2} -> ${stage.size.w}x${stage.size.h}x${stage.size.ch}@${i % 2}`);
 		}
 
 		return res;
@@ -225,9 +244,9 @@ fn apply(out_x: u32, out_y: u32, out_ch: u32) {
 	var x_stride: u32 = cfg.input_channels;
 	var z_stride: u32 = 1;
 
-	var l_stride: u32 = 1;
-	var k_stride: u32 = cfg.out_channels;
-	var i_stride: u32 = k_stride * cfg.input_channels;
+	var l_stride: u32 = cfg.input_channels;
+	var k_stride: u32 = 1;
+	var i_stride: u32 = cfg.input_channels * cfg.out_channels;
 	var j_stride: u32 = i_stride * cfg.filter_width;
 	var out_width: u32 = cfg.input_width - (cfg.filter_width / 2) * 2;
 
@@ -236,7 +255,7 @@ fn apply(out_x: u32, out_y: u32, out_ch: u32) {
 		for (var i: u32 = 0; i < cfg.filter_width; i++) {
 			for (var k: u32 = 0; k < cfg.input_channels; k++) {
 				sum += input[(in_y + j) * y_stride + (in_x + i) * x_stride + k * z_stride] * 
-					conv_filter[i * i_stride + j * j_stride + k * k_stride * out_ch * l_stride];
+					conv_filter[i * i_stride + j * j_stride + k * k_stride + out_ch * l_stride];
 			}
 		}
 	}
@@ -263,7 +282,7 @@ fn eval_main(@builtin(global_invocation_id) id: vec3u) {
 	if (DEBUG) {
 		debugxyz[id.x * 3 + 0] = coords.x;
 		debugxyz[id.x * 3 + 1] = coords.y;
-		debugxyz[id.x * 3 + 2] = id.x;
+		debugxyz[id.x * 3 + 2] = coords.z;
 	}
 }
 `

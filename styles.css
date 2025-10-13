@@ -1,0 +1,21 @@
+
+#graph_div {
+   position: relative;
+   width: 100%;
+   border: 3px solid black;
+}
+
+#edges_svg {
+   pointer-events: none;
+}
+
+.graph_node {
+   position: absolute;
+   padding: 5px;
+   border: 3px solid black;
+}
+
+.graph_node_holder {
+   padding: 5px;
+   border: 3px solid black;
+}

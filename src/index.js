@@ -140,7 +140,7 @@ class Evaluator {
 		}
 		const handle = this.device.createBuffer({
 			size,
-			usage: GPUBufferUsage.STORAGE,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
 		});
 		const buf = new Buffer(width, height, "data", handle);
 		return buf;
@@ -286,10 +286,10 @@ class Evaluator {
 		const group = this.device.createBindGroup({
 			layout: this.conv2d_layout,
 			entries: [
-				{ binding: 0, buffer: input },
-				{ binding: 1, buffer: kernel },
-				{ binding: 2, buffer: output },
-				{ binding: 3, buffer: this.conv2d_cfg },
+				{ binding: 0, resource: { buffer: input.handle } },
+				{ binding: 1, resource: { buffer: kernel.handle } },
+				{ binding: 2, resource: { buffer: output.handle } },
+				{ binding: 3, resource: { buffer: this.conv2d_cfg } },
 			]
 		});
 
@@ -304,10 +304,10 @@ class Evaluator {
 		const cmd = this.device.createCommandEncoder();
 		const pass = cmd.beginComputePass();
 		pass.setPipeline(pipeline);
-		pass.setBindGroup(group);
+		pass.setBindGroup(0, group);
 		pass.dispatchWorkgroups(Math.ceil(output.work_size() / 64));
 		pass.end();
-		device.queue.submit([cmd.finish()]);
+		this.device.queue.submit([cmd.finish()]);
 	}
 
 	async do_read_img(img_buf) {
@@ -326,6 +326,10 @@ class Evaluator {
 
 	async do_write_img(img_buf, img_rgba) {
 		this.device.queue.writeBuffer(img_buf.img_buf, 0, img_rgba);
+	}
+
+	async do_write_data(data_buf, data) {
+		this.device.queue.writeBuffer(data_buf.handle, 0, data);
 	}
 
 	static clear_kernel = `
@@ -394,8 +398,8 @@ var<uniform> cfg: Config;
 override WRK_SIZE = 64;
 @compute @workgroup_size(WRK_SIZE)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-	var output_w = cfg.input_w - 2 * cfg.kernel_w / 2;
-	var output_h = cfg.input_h - 2 * cfg.kernel_h / 2;
+	var output_w = cfg.input_w - 2 * (cfg.kernel_w / 2);
+	var output_h = cfg.input_h - 2 * (cfg.kernel_h / 2);
 	var x = id.x % output_w;
 	var y = id.x / output_w;
 	if (y >= output_h) {
@@ -838,6 +842,12 @@ class ImageSrcNode {
 			return "stop";
 		}
 
+		if (this.run) {
+			Node.evaluator.give_up_buffer(this.run.img_buf);
+			Node.evaluator.give_up_buffer(this.run.r_buf);
+			Node.evaluator.give_up_buffer(this.run.g_buf);
+			Node.evaluator.give_up_buffer(this.run.b_buf);
+		}
 		this.run = {
 			img_buf: Node.evaluator.request_img_buffer(this.size.w, this.size.h),
 			r_buf: Node.evaluator.request_data_buffer(this.size.w, this.size.h),
@@ -852,13 +862,7 @@ class ImageSrcNode {
 		return "continue";
 	}
 
-	async eval_cleanup() {
-		Node.evaluator.give_up_buffer(this.run.img_buf);
-		Node.evaluator.give_up_buffer(this.run.r_buf);
-		Node.evaluator.give_up_buffer(this.run.g_buf);
-		Node.evaluator.give_up_buffer(this.run.b_buf);
-		this.run = undefined;
-	}
+	async eval_cleanup() { }
 
 	render(parent_div) {
 		if (this.parent_div === null) {
@@ -866,6 +870,7 @@ class ImageSrcNode {
 			const label = document.createElement("label");
 			const input = document.createElement("input");
 			this.canvas = document.createElement("canvas");
+			this.canvas.className = "image_view_canvas";
 			const ctx = this.canvas.getContext("2d");
 			input.type = "file";
 			input.name = `image_src_${this.index}`;
@@ -940,7 +945,32 @@ class ConvFilterNode {
 		return true;
 	}
 
-	async evaluate() { }
+	async evaluate() {
+		const size = this.compute_image_size();
+		if (!size.known) {
+			return "stop";
+		}
+		if (this.run) {
+			Node.evaluator.give_up_buffer(this.run.output);
+			Node.evaluator.give_up_buffer(this.run.kernel);
+		}
+		this.run = {
+			output: Node.evaluator.request_data_buffer(size.w, size.h),
+			kernel: Node.evaluator.request_data_buffer(this.w, this.h),
+		};
+		await Node.evaluator.do_write_data(this.run.kernel, this.matrix);
+		const input = this.node.ins.get("o").values().next().value.input;
+		const input_buf = input.node.get_output(input.channel);
+		Node.evaluator.do_conv2d(input_buf, this.run.kernel, this.run.output);
+
+		return "continue"
+	}
+
+	eval_cleanup() { }
+
+	get_output() {
+		return this.run.output;
+	}
 
 	compute_image_size() {
 		const edge = this.node.ins.get("o").values().next().value;
@@ -1090,6 +1120,7 @@ class ImageViewNode {
 	render(parent_div) {
 		if (!this.parent_div) {
 			this.canvas = document.createElement("canvas");
+			this.canvas.className = "image_view_canvas";
 			this.parent_div = parent_div;
 			parent_div.appendChild(this.canvas);
 		}
@@ -1106,6 +1137,7 @@ class ImageViewNode {
 		for (const port of this.node.ins.values()) {
 			for (const edge of port) {
 				const buf = edge.input.node.get_output(edge.input.channel);
+				console.assert(buf.width == size.w && buf.height == size.h);
 				Node.evaluator.do_merge(this.run.img_buf, buf, edge.output.channel);
 			}
 		}
@@ -1148,12 +1180,12 @@ function init() {
 
 	const a = new Node(new ImageSrcNode());
 	a.move_to(100, 100);
-	// const b = new Node(new ConvFilterNode());
-	// b.move_to(100, 500);
+	const b = new Node(new ConvFilterNode());
+	b.move_to(100, 500);
 	const c = new Node(new ImageViewNode());
 	c.move_to(500, 500);
 
-	Node.connect(new Port(a, "R", "out"), new Port(c, "R", "in"));
-	// Node.connect(new Port(b, "o", "out"), new Port(c, "R", "in"));
+	Node.connect(new Port(a, "R", "out"), new Port(b, "o", "in"));
+	Node.connect(new Port(b, "o", "out"), new Port(c, "R", "in"));
 }
 

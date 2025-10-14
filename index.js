@@ -965,8 +965,8 @@ class ImageSrcNode {
 	get_output(channel) {
 		switch (channel) {
 			case "R": return this.run.r_buf;
-			case "G": return this.run.r_buf;
-			case "B": return this.run.r_buf;
+			case "G": return this.run.g_buf;
+			case "B": return this.run.b_buf;
 		}
 	}
 
@@ -1382,7 +1382,7 @@ function init() {
 		const b = document.getElementById(id);
 		b.addEventListener("click", () => {
 			const a = new Node(init_fn());
-			a.move_to(0, 0);
+			a.move_to(0, window.scrollY);
 		});
 	}
 

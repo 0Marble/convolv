@@ -19,6 +19,7 @@
    z-index: 100;
    display: flex;
    justify-content: center;
+   pointer-events: none;
 }
 
 #toolbar {
@@ -87,4 +88,5 @@
 .image_view_canvas {
    max-width: 20em;
    min-width: 10em;
+   max-height: 20em;
 }

@@ -97,6 +97,54 @@ class EdgeIter {
 	}
 }
 
+export class NodeFunction {
+	/**
+	 * @virtual
+	 * @returns {Iterable<string>}
+	 */
+	in_channel_names() {
+		return [];
+	}
+
+	/**
+	 * @virtual
+	 * @returns {Iterable<string>}
+	 */
+	out_channel_names() {
+		return [];
+	}
+
+	/**
+	 * @virtual
+	 */
+	on_upstream_change() { }
+
+	/**
+	 * @virtual
+	 * @returns {boolean}
+	 */
+	eval() {
+		return false;
+	}
+
+	/**
+	 * @virtual
+	 * @returns {boolean}
+	 */
+	verify_io() {
+		return true;
+	}
+
+	/**
+	 * Returns `eval`'ed packet, `undefined` if couldn't `eval`
+	 * @param {string} channel 
+	 * @returns {undefined | any }
+	 */
+	read_packet(channel) {
+		return undefined;
+	}
+}
+
 export class Node {
 	static counter = 0;
 	/**
@@ -104,6 +152,9 @@ export class Node {
 	 */
 	static all_nodes = new Set();
 
+	/**
+	 * @param {NodeFunction} impl 
+	 */
 	constructor(impl) {
 		Node.counter += 1;
 		/**
@@ -203,6 +254,7 @@ export class Node {
 	 * 3. Recursively call `eval` on `impl`'s parents
 	 */
 	on_upstream_change() {
+		console.debug(`on_upstream_change(${this.index})`);
 		/**
 		 * @type {Set<Node>}
 		 */
@@ -217,6 +269,13 @@ export class Node {
 
 		for (const node of leaves) {
 			node.impl.eval();
+		}
+	}
+
+	on_this_changed() {
+		console.debug(`on_this_changed(${this.index})`);
+		for (const edge of this.outputs()) {
+			edge.out_port.node.on_upstream_change();
 		}
 	}
 
@@ -238,7 +297,7 @@ export class Node {
 			return false;
 		}
 
-		console.debug(`Connecting: ${in_port.node.index} -> ${out_port.node.index}...`);
+		console.debug(`Connecting: ${in_port.node.index}@${in_port.channel} -> ${out_port.node.index}@${out_port.channel}...`);
 		const connected = new Set();
 		Node.dfa(out_port.node, (n) => {
 			connected.add(n); return true;
@@ -249,8 +308,8 @@ export class Node {
 		}
 
 		const edge = new Edge(in_port, out_port);
-		in_port.node.ins.get(in_port.channel).add(edge);
-		out_port.node.outs.get(out_port.channel).add(edge);
+		in_port.node.outs.get(in_port.channel).add(edge);
+		out_port.node.ins.get(out_port.channel).add(edge);
 
 		if (!in_port.node.impl.verify_io() || !out_port.node.impl.verify_io()) {
 			console.warn("New edge failed IO verification, cancelled connection");

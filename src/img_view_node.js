@@ -1,6 +1,15 @@
 import * as dataflow from "./dataflow.js";
 import * as gpu from "./gpu.js";
 
+const clear_kernel_src = `
+@group(0) @binding(0)
+var<storage, read_write> image: array<u32>;
+override WRK_SIZE = 64;
+@compute @workgroup_size(WRK_SIZE)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+	image[id.x] = 0xFF000000;
+}`;
+
 const merge_kernel_src = `
 @group(0) @binding(0)
 var<storage, read_write> image: array<u32>;
@@ -37,6 +46,7 @@ export class ImgViewNode extends dataflow.NodeFunction {
 		this.div.appendChild(this.canvas);
 
 		this.merge = new gpu.Kernel(merge_kernel_src, [new gpu.UniformInfo("cfg", 4 * 4, 2)]);
+		this.clear = new gpu.Kernel(clear_kernel_src);
 
 		this.buf = undefined;
 	}
@@ -82,6 +92,10 @@ export class ImgViewNode extends dataflow.NodeFunction {
 			}
 		}
 
+		if (!size) {
+			return true;
+		}
+
 		this.canvas.width = size.w;
 		this.canvas.height = size.h;
 
@@ -104,16 +118,21 @@ export class ImgViewNode extends dataflow.NodeFunction {
 				],
 				Math.ceil(this.buf.elem_cnt / 64),
 			);
-
-			this.buf.to_cpu().then((buf) => {
-				const rgba = new Uint8Array(buf);
-				const img = this.ctx.createImageData(size.w, size.h);
-				for (let i = 0; i < size.w * size.h * 4; i++) {
-					img.data[i] = rgba[i];
-				}
-				this.ctx.putImageData(img, 0, 0);
-			});
+			this.move_buffer_to_canvas();
 		}
+		return true;
+	}
+
+	move_buffer_to_canvas() {
+		const size = this.buf.as_2d_size();
+		this.buf.to_cpu().then((buf) => {
+			const rgba = new Uint8Array(buf);
+			const img = this.ctx.createImageData(size.w, size.h);
+			for (let i = 0; i < size.w * size.h * 4; i++) {
+				img.data[i] = rgba[i];
+			}
+			this.ctx.putImageData(img, 0, 0);
+		});
 	}
 
 	/**

@@ -27,6 +27,7 @@ export class Edge {
 		 * @type {number}
 		 */
 		this.index = Edge.counter;
+		console.debug(`connect(${in_port.node.index}@${in_port.channel}, ${out_port.node.index}@${out_port.channel}) -> edge_${this.index}`);
 		this.in_port = in_port;
 		this.out_port = out_port;
 	}
@@ -36,6 +37,7 @@ export class Edge {
 	 * @fires Node#on_upstream_change
 	 */
 	disconnect() {
+		console.debug(`disconnect(${this.index})`);
 		this.in_port.node.outs.get(this.in_port.channel).delete(this);
 		this.out_port.node.ins.get(this.out_port.channel).delete(this);
 		this.out_port.node.on_upstream_change();
@@ -140,7 +142,7 @@ export class NodeFunction {
 	 * @param {string} channel 
 	 * @returns {undefined | any }
 	 */
-	read_packet(channel) {
+	read_packet(_channel) {
 		return undefined;
 	}
 }
@@ -294,7 +296,7 @@ export class Node {
 	 */
 	static connect(in_port, out_port) {
 		if (in_port.node == out_port.node || in_port.dir !== "out" || out_port.dir !== "in") {
-			return false;
+			return undefined;
 		}
 
 		console.debug(`Connecting: ${in_port.node.index}@${in_port.channel} -> ${out_port.node.index}@${out_port.channel}...`);
@@ -304,7 +306,7 @@ export class Node {
 		});
 		if (connected.has(in_port.node)) {
 			console.warn("Loop detected, cancelled connection");
-			return false;
+			return undefined;
 		}
 
 		const edge = new Edge(in_port, out_port);
@@ -314,13 +316,13 @@ export class Node {
 		if (!in_port.node.impl.verify_io() || !out_port.node.impl.verify_io()) {
 			console.warn("New edge failed IO verification, cancelled connection");
 			edge.disconnect();
-			return false;
+			return undefined;
 		}
 		console.debug("Connection successfull");
 
 		out_port.node.on_upstream_change();
 
-		return true;
+		return edge;
 	}
 
 	/**

@@ -115,6 +115,23 @@ export class Tensor {
 	}
 
 	/**
+	 * @param {number} n 
+	 * @returns {boolean}
+	 */
+	is_Nd(n) {
+		return this.dims.length == n;
+	}
+
+	/**
+	 *
+	 * @returns {undefined | {w: number, h: number}}
+	 */
+	as_2d_size() {
+		if (!this.is_Nd(2)) return undefined;
+		return { w: this.dims[1], h: this.dims[0] };
+	}
+
+	/**
 	 * @returns {Promise<ArrayBuffer>}
 	 */
 	async to_cpu() {
